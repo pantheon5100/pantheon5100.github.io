@@ -371,11 +371,46 @@ span.highlight {
   #galaxy {
     position: fixed;
     inset: 0;
+    overflow: hidden;
     z-index: -2;
     width: 100%;
     height: 100%;
     pointer-events: none;
     background: radial-gradient(ellipse at 50% 42%, #0a2139, #030d19 52%, #010308 94%);
+  }
+
+  #galaxy canvas {
+    position: absolute;
+  }
+
+  #sky-motion {
+    position: fixed;
+    z-index: 2;
+    right: 14px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 50%;
+    color: #cde4fa;
+    border: 1px solid #b0d9ff55;
+    background: #071425d9;
+    line-height: 0;
+    cursor: pointer;
+  }
+
+  #sky-motion:is(:hover, :focus-visible) {
+    color: white;
+    border-color: currentColor;
+  }
+
+  #sky-motion.paused .pause,
+  #sky-motion:not(.paused) .play {
+    display: none;
+  }
+
+  @media (max-width: 920px) {
+    .home { padding-bottom: 64px; }
   }
 
   /* Leave the crest in view at the top. Shade the reading column as it scrolls. */
@@ -479,7 +514,7 @@ span.highlight {
 }
 
 @media print, (forced-colors: active) {
-  #galaxy {
+  #galaxy, #sky-motion {
     display: none;
   }
 }

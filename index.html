@@ -11,13 +11,19 @@
     <link rel="icon" href="images/favicon/favicon.ico?v=20260906" sizes="16x16 32x32 48x48" type="image/x-icon">
     <link rel="icon" href="images/favicon/favicon.svg?v=20260906" sizes="any" type="image/svg+xml">
     <link rel="apple-touch-icon" href="images/favicon/apple-touch-icon.png?v=20260906">
-    <link rel="stylesheet" type="text/css" href="stylesheet.css?v=20261214">
-    <script src="galaxy.js" defer></script>
+    <link rel="stylesheet" type="text/css" href="stylesheet.css?v=sky2">
+    <script src="galaxy.js?v=sky2" defer></script>
     
   </head>
 
   <body class="home">
-    <canvas id="galaxy" aria-hidden="true" hidden></canvas>
+    <div id="galaxy" aria-hidden="true" hidden><canvas></canvas></div>
+    <button id="sky-motion" type="button" aria-label="Pause sky rotation" title="Pause sky rotation" hidden>
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+        <path class="pause" d="M3 2h3v10H3zm5 0h3v10H8z"/>
+        <path class="play" d="M3 1l10 6-10 6z"/>
+      </svg>
+    </button>
     <table style="width:100%;max-width:800px;border:0px;border-spacing:0px;border-collapse:separate;margin-right:auto;margin-left:auto;"><tbody>
       <tr style="padding:0px">
         <td style="padding:0px">

@@ -1,5 +1,7 @@
 (() => {
-  const canvas = document.getElementById('galaxy');
+  const sky = document.getElementById('galaxy');
+  const canvas = sky.querySelector('canvas');
+  const toggle = document.getElementById('sky-motion');
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
@@ -39,13 +41,20 @@
   const colors = ['#439dff', '#80c5ff', '#c3e1ff', '#ffbf8e'].map(c => sprite(c));
   const beacon = sprite('#5dbaff', true);
   const stars = [];
-  let width, height, radius, ratio;
+  // A time-lapse of the apparent rotation of the night sky. The compositor
+  // turns one pre-rendered disc; idle motion needs no JS frame loop.
+  const period = 9 * 60 * 1000;
+  const turn = canvas.animate(
+    [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+    { duration: period, iterations: Infinity }
+  );
+  let paused = false;
+  let side, poleX, poleY, radius, ratio, releaseTimer;
   let pointer = null;
   let frame = 0;
   let lastTime = 0;
 
-  function populate() {
-    // A fixed seed keeps the constellation stable across viewport changes.
+  function populate(width, height, orbit) {
     let seed = 5100;
     function random() {
       seed = (1664525 * seed + 1013904223) >>> 0;
@@ -53,36 +62,38 @@
     }
 
     stars.length = 0;
-    const crest = clamp(height * 0.105, 66, 128);
-    const bend = Math.min(height * 0.41, width * 0.21 + height * 0.064);
     const scale = clamp(Math.sqrt(width / 1400), 0.73, 1.25);
-    const count = Math.round(clamp(width * height / 165, 2200, 12500));
+    const count = Math.round(clamp(2 * Math.PI * orbit * height / 195, 6400, 38000));
 
-    function add(x, y, size, opacity, image) {
+    function add(angle, distance, size, opacity, image) {
+      const x = side / 2 + distance * Math.sin(angle);
+      const y = side / 2 - distance * Math.cos(angle);
       stars.push({ x, y, size, opacity, image, depth: random(), dx: 0, dy: 0, vx: 0, vy: 0 });
     }
 
+    // A narrow, bright ridge with progressively fainter stars toward the pole.
+    // Sample the entire circle so no stars need to wrap at the screen edges.
     for (let i = 0; i < count; i++) {
-      const u = random() * 2 - 1;
-      const x = width * (u + 1) / 2;
-      const sky = random() < 0.19;
+      const angle = random() * Math.PI * 2;
+      const field = random() < 0.2;
       const depth = random() ** 2.1;
       const scatter = random() + random() + random() - 1.5;
-      const ridge = crest + bend * (0.87 * u ** 2 + 0.13 * u ** 4);
-      const y = sky ? random() * height :
-        ridge + height * (scatter * 0.046 + depth * (0.57 - 0.13 * u ** 2));
-
+      const distance = field ? Math.sqrt(random()) * (side / 2 - 40) :
+        orbit - height * (scatter * 0.046 + depth * 0.57);
       const bright = random() ** 3;
       const giant = random() < 0.011;
       const size = scale * (3.6 + 9.3 * bright + (giant ? 22 : 0));
-      const fade = (sky ? 0.55 : 1 - depth * 0.69) * (1 - 0.45 * u ** 8);
-      const opacity = giant ? 0.96 : (0.4 + random() * 0.6) * fade;
+      const fade = field ? 0.5 : 1 - depth * 0.69;
+      const taper = field ? 1 : Math.min(1, (1 - depth) * 4);
+      const opacity = taper * (giant ? 0.96 : (0.4 + random() * 0.6) * fade);
       const tint = random();
-      const image = giant && tint < 0.55 ? colors[3] :
-        colors[tint < 0.1 ? 3 : tint < 0.33 ? 2 : tint < 0.66 ? 1 : 0];
-      add(x, y, size, opacity, image);
+      const image = tint < (giant ? 0.55 : 0.1) ? colors[3] :
+        colors[tint < 0.33 ? 2 : tint < 0.66 ? 1 : 0];
+      add(angle, distance, size, opacity, image);
     }
-    add(width / 2, crest - 14, scale * 116, 1, beacon);
+    for (const angle of [0, 1.67, 3.08, 4.74]) {
+      add(angle, orbit + 14, scale * 116, 1, beacon);
+    }
   }
 
   function schedule() {
@@ -120,15 +131,26 @@
     const dt = clamp((now - lastTime) / 1000, 1 / 240, 1 / 30);
     const damping = Math.exp(-21 * dt);
     lastTime = now;
-    let left = width, top = height, right = 0, bottom = 0;
+    let left = side, top = side, right = 0, bottom = 0;
     let moving = false;
+
+    // Map the pointer back into the rotating disc so the wake follows the
+    // cursor even after the sky has completed a large fraction of a turn.
+    let px, py;
+    if (pointer) {
+      const angle = (turn.currentTime % period) * 2 * Math.PI / period;
+      const x = pointer.x - poleX;
+      const y = pointer.y - poleY;
+      px = side / 2 + x * Math.cos(angle) + y * Math.sin(angle);
+      py = side / 2 - x * Math.sin(angle) + y * Math.cos(angle);
+    }
 
     for (const star of stars) {
       let targetX = 0;
       let targetY = 0;
       if (pointer) {
-        const x = star.x - pointer.x;
-        const y = star.y - pointer.y;
+        const x = star.x - px;
+        const y = star.y - py;
         const distance = Math.sqrt(x * x + y * y);
         if (distance < radius) {
           // Mix radial and tangential motion. Nearby stars sweep farther
@@ -171,34 +193,58 @@
     cancelAnimationFrame(frame);
     frame = 0;
     pointer = null;
-    width = canvas.clientWidth;
-    height = canvas.clientHeight;
+    const width = sky.clientWidth;
+    const height = sky.clientHeight;
     if (!width || !height) return;
-    // Bound the backing store on high-density and ultra-wide displays.
-    ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(3500000 / (width * height)));
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
+    const orbit = Math.max(width * 0.71, height * 0.8);
+    poleX = width / 2;
+    poleY = orbit + clamp(height * 0.105, 66, 128);
+    side = Math.ceil(2 * (orbit + Math.max(160, height * 0.1)));
+    canvas.style.width = canvas.style.height = side + 'px';
+    canvas.style.left = poleX - side / 2 + 'px';
+    canvas.style.top = poleY - side / 2 + 'px';
+    // Cap the texture at 2688 square even on high-density displays.
+    canvas.width = canvas.height = Math.min(2688, Math.round(side * (window.devicePixelRatio || 1)));
+    ratio = canvas.width / side;
     ctx.globalCompositeOperation = 'lighter';
     radius = clamp(Math.min(width, height) * 0.28, 100, 235);
-    populate();
-    paint(0, 0, width, height);
+    populate(width, height, orbit);
+    paint(0, 0, side, side);
+  }
+
+  function playback() {
+    if (motion.matches || paused || document.hidden) turn.pause();
+    else turn.play();
+    toggle.hidden = motion.matches;
+    toggle.classList.toggle('paused', paused);
+    toggle.title = paused ? 'Resume sky rotation' : 'Pause sky rotation';
+    toggle.setAttribute('aria-label', toggle.title);
+    release();
   }
 
   function release() {
+    clearTimeout(releaseTimer);
     pointer = null;
     schedule();
   }
 
   function stir(event) {
     if (motion.matches || !event.isPrimary) return;
+    clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(release, 450);
     pointer = { x: event.clientX, y: event.clientY };
     schedule();
   }
 
-  canvas.hidden = false;
+  sky.hidden = false;
+  toggle.addEventListener('click', () => {
+    paused = !paused;
+    playback();
+  });
   resize();
+  playback();
   window.addEventListener('resize', resize);
-  motion.addEventListener('change', resize);
+  motion.addEventListener('change', () => { resize(); playback(); });
   window.addEventListener('pointermove', stir, { passive: true });
   window.addEventListener('pointerdown', stir, { passive: true });
   window.addEventListener('pointerup', event => {
@@ -207,5 +253,5 @@
   window.addEventListener('pointercancel', release);
   document.documentElement.addEventListener('pointerleave', release);
   window.addEventListener('blur', release);
-  document.addEventListener('visibilitychange', release);
+  document.addEventListener('visibilitychange', playback);
 })();
