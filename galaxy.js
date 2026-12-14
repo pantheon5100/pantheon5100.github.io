@@ -1,9 +1,7 @@
 (() => {
   const sky = document.getElementById('galaxy');
-  const canvas = sky.querySelector('canvas');
+  let canvas = sky.querySelector('canvas');
   const toggle = document.getElementById('sky-motion');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
 
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
@@ -40,6 +38,134 @@
 
   const colors = ['#439dff', '#80c5ff', '#c3e1ff', '#ffbf8e'].map(c => sprite(c));
   const beacon = sprite('#5dbaff', true);
+  // One shared sprite atlas and one reusable buffer. Each instance contains
+  // center, radius, brightness and sprite index. No per-star WebGL calls.
+  function createBatch(gl) {
+    const atlas = document.createElement('canvas');
+    atlas.width = atlas.height = 256;
+    const brush = atlas.getContext('2d');
+    colors.forEach((image, i) => brush.drawImage(image, i * 32, 0));
+    brush.drawImage(beacon, 0, 32);
+
+    const program = gl.createProgram();
+    function attach(type, source) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader);
+    }
+    attach(gl.VERTEX_SHADER, `#version 300 es
+      layout(location=0) in vec4 star;
+      layout(location=1) in float sprite;
+      layout(location=2) in vec2 corner;
+      uniform float side;
+      out vec2 uv;
+      out float opacity;
+      void main() {
+        vec2 position = star.xy + (2.0 * corner - 1.0) * star.z;
+        gl_Position = vec4((position * (2.0 / side) - 1.0) * vec2(1,-1), 0, 1);
+        vec2 origin = sprite < 4.0 ? vec2(32.0 * sprite, 0) : vec2(0, 32);
+        float width = sprite < 4.0 ? 32.0 : 192.0;
+        uv = (origin + clamp(corner * width, 0.5, width - 0.5)) / 256.0;
+        opacity = star.w;
+      }`);
+    attach(gl.FRAGMENT_SHADER, `#version 300 es
+      precision highp float;
+      uniform sampler2D atlas;
+      in vec2 uv;
+      in float opacity;
+      out vec4 color;
+      void main() {
+        color = texture(atlas, uv) * opacity;
+      }`);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program));
+    }
+    gl.useProgram(program);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.enable(gl.SCISSOR_TEST);
+
+    const sideUniform = gl.getUniformLocation(program, 'side');
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+
+    const data = new Float32Array((maxStars + 4) * 5);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
+    for (const index of [0, 1]) {
+      gl.enableVertexAttribArray(index);
+      gl.vertexAttribDivisor(index, 1);
+    }
+
+    let offset = 0;
+    return {
+      reset() { offset = 0; },
+      add(x, y, size, alpha, sprite) {
+        data[offset++] = x;
+        data[offset++] = y;
+        data[offset++] = size;
+        data[offset++] = alpha;
+        data[offset++] = sprite;
+      },
+      flush(x, y, w, h) {
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.uniform1f(sideUniform, side);
+        gl.scissor(x, canvas.height - y - h, w, h);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        if (!offset) return;
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, offset);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, offset / 5);
+        offset = 0;
+      }
+    };
+  }
+
+  // A preserved surface lets us update a small rectangle and leave the
+  // rest of the rotating disc alone. Avoid software WebGL on slow devices.
+  const maxStars = 38000;
+  let gpu, ctx;
+  try {
+    const gl = canvas.getContext('webgl2', {
+      alpha: true, depth: false, antialias: false, preserveDrawingBuffer: true,
+      failIfMajorPerformanceCaveat: true, powerPreference: 'low-power'
+    });
+    if (gl) {
+      gpu = createBatch(gl);
+      canvas.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        ready = false;
+        cancelAnimationFrame(frame);
+        cancelAnimationFrame(buildFrame);
+      });
+      canvas.addEventListener('webglcontextrestored', () => {
+        gpu = createBatch(gl);
+        resize();
+      });
+    }
+  } catch (error) {
+    console.warn('Using Canvas 2D for the sky.', error);
+    const replacement = document.createElement('canvas');
+    canvas.replaceWith(replacement);
+    canvas = replacement;
+  }
+  if (!gpu) {
+    ctx = canvas.getContext('2d');
+    if (!ctx) return;
+  }
+  sky.dataset.renderer = gpu ? 'webgl2' : 'canvas2d';
+
   // Index stars in disc coordinates. Rotation never invalidates this grid.
   const cellSize = 96;
   const cells = [];
@@ -85,13 +211,14 @@
     columns = Math.ceil(side / cellSize);
     cells.length = 0;
     for (let i = 0; i < columns * columns; i++) cells.push([]);
-    const scale = clamp(Math.sqrt(width / 1400), 0.73, 1.25) * 1.12;
-    const count = Math.round(clamp(2 * Math.PI * orbit * height / 390, 3500, 14500));
+    const scale = clamp(Math.sqrt(width / 1400), 0.73, 1.25);
+    const count = Math.round(clamp(2 * Math.PI * orbit * height / 195, 6400, maxStars));
 
     function add(angle, distance, size, opacity, image) {
       const x = side / 2 + distance * Math.sin(angle);
       const y = side / 2 - distance * Math.cos(angle);
-      const star = { x, y, size, opacity, image, depth: random(), dx: 0, dy: 0, vx: 0, vy: 0 };
+      const sprite = image === beacon ? 4 : colors.indexOf(image);
+      const star = { x, y, size, opacity, sprite, depth: random(), dx: 0, dy: 0, vx: 0, vy: 0 };
       const index = Math.floor(y / cellSize) * columns + Math.floor(x / cellSize);
       cells[index].push(star);
       render(star);
@@ -132,8 +259,9 @@
         return;
       }
       for (const angle of [0, 1.67, 3.08, 4.74]) {
-        add(angle, orbit + 14, scale * 103, 1, beacon);
+        add(angle, orbit + 14, scale * 116, 1, beacon);
       }
+      if (gpu) gpu.flush(0, 0, canvas.width, canvas.height);
       canvas.style.visibility = 'visible';
       ready = true;
       buildFrame = 0;
@@ -144,8 +272,15 @@
   function render(star) {
     const light = Math.min(1, Math.sqrt(star.dx ** 2 + star.dy ** 2) * 3 / radius);
     const size = star.size * (1 + 0.42 * light);
-    ctx.globalAlpha = Math.min(1, star.opacity * (1 + 1.6 * light));
-    ctx.drawImage(star.image, star.x + star.dx - size, star.y + star.dy - size, 2 * size, 2 * size);
+    const alpha = Math.min(1, star.opacity * (1 + 1.6 * light));
+    const x = star.x + star.dx;
+    const y = star.y + star.dy;
+    if (gpu) {
+      gpu.add(x, y, size, alpha, star.sprite);
+    } else {
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(star.sprite === 4 ? beacon : colors[star.sprite], x - size, y - size, 2 * size, 2 * size);
+    }
   }
 
   function schedule() {
@@ -155,17 +290,19 @@
   // Clip in device pixels so fractional screen scales leave no seams. Most of
   // the sky stays completely untouched as the pointer passes through a region.
   function paint(left, top, right, bottom) {
-    ctx.save();
-    ctx.resetTransform();
-    ctx.beginPath();
     const x = Math.floor(left * ratio);
     const y = Math.floor(top * ratio);
     const w = Math.ceil(right * ratio) - x;
     const h = Math.ceil(bottom * ratio) - y;
-    ctx.rect(x, y, w, h);
-    ctx.clip();
-    ctx.clearRect(x, y, w, h);
-    ctx.scale(ratio, ratio);
+    if (ctx) {
+      ctx.save();
+      ctx.resetTransform();
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.clip();
+      ctx.clearRect(x, y, w, h);
+      ctx.scale(ratio, ratio);
+    }
     // The dirty region already includes every displaced star. Allow for
     // stationary halos (including the four large flares) crossing its edges.
     visit(left - 170, top - 170, right + 170, bottom + 170, cell => {
@@ -178,7 +315,8 @@
         render(star);
       }
     });
-    ctx.restore();
+    if (gpu) gpu.flush(x, y, w, h);
+    else ctx.restore();
   }
 
   function draw(now) {
@@ -215,7 +353,7 @@
             displaced = true;
             // Mix radial and tangential motion. Nearby stars sweep farther
             // than distant ones, leaving a loose spiral around the pointer.
-            const strength = star.image === beacon ? 0.12 : 0.05 + 0.7 * star.depth;
+            const strength = star.sprite === 4 ? 0.12 : 0.05 + 0.7 * star.depth;
             const force = strength * (1 - distance / radius) ** 2 / (distance / radius + 0.1);
             targetX = (0.8 * x - y) * force;
             targetY = (0.8 * y + x) * force;
@@ -270,8 +408,12 @@
     // Bound texture uploads on high-density and ultra-wide screens.
     canvas.width = canvas.height = Math.min(2048, Math.round(side * Math.min(1.15, window.devicePixelRatio || 1)));
     ratio = canvas.width / side;
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.scale(ratio, ratio);
+    if (ctx) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.scale(ratio, ratio);
+    } else {
+      gpu.reset();
+    }
     radius = clamp(Math.min(width, height) * 0.21, 85, 165);
     populate(width, height, orbit);
   }
