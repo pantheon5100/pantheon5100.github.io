@@ -292,11 +292,10 @@ span.highlight {
 }
 
 .research-list img {
-  transition: transform 320ms ease, filter 320ms ease;
+  transition: transform 320ms ease;
 }
 
 .research-list tr:hover img {
-  filter: saturate(1.04);
   transform: scale(1.025);
 }
 
@@ -380,6 +379,7 @@ span.highlight {
   }
 
   #galaxy canvas {
+    will-change: transform;
     position: absolute;
   }
 
@@ -414,7 +414,8 @@ span.highlight {
   }
 
   /* Leave the crest in view at the top. Shade the reading column as it scrolls. */
-  .home::before {
+  .home::before,
+  .home::after {
     content: '';
     position: absolute;
     inset: 0;
@@ -425,7 +426,16 @@ span.highlight {
       rgba(2, 8, 18, 0.83) max(7%, 50% - 380px),
       rgba(2, 8, 18, 0.83) min(93%, 50% + 380px),
       transparent min(100%, 50% + 570px));
-    mask-image: linear-gradient(transparent clamp(70px, 11svh, 130px), black clamp(130px, 21svh, 245px));
+  }
+
+  /* Limit the alpha mask to the top of the page, even on long publication lists. */
+  .home::before {
+    height: clamp(130px, 21svh, 245px);
+    mask-image: linear-gradient(transparent 52%, black);
+  }
+
+  .home::after {
+    top: clamp(130px, 21svh, 245px);
   }
 
   .home .name {
@@ -489,21 +499,6 @@ span.highlight {
   .home .research-list img {
     background: white;
     border-radius: 5px;
-  }
-}
-
-@media screen and (prefers-reduced-motion: no-preference) {
-  #galaxy {
-    animation: reveal-sky 1.45s ease-out;
-  }
-
-  @keyframes reveal-sky {
-    from, to {
-      mask-image: linear-gradient(to right, black 40%, transparent 60%);
-      mask-size: 260% 100%;
-    }
-    from { mask-position: 100% 0; }
-    to { mask-position: 0 0; }
   }
 }
 
