@@ -355,3 +355,131 @@ span.highlight {
     padding: 18px 20px 20px;
   }
 }
+
+/* Keep the sky behind the homepage. Articles and print retain their light theme. */
+@media screen {
+  .home {
+    position: relative;
+    isolation: isolate;
+    margin: 0;
+    padding: clamp(110px, 18vh, 210px) 8px 8px;
+    padding-top: clamp(110px, 18svh, 210px);
+    color: #e5edf7;
+    background: #02060d;
+  }
+
+  #galaxy {
+    position: fixed;
+    inset: 0;
+    z-index: -2;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    background: radial-gradient(ellipse at 50% 42%, #0a2139, #030d19 52%, #010308 94%);
+  }
+
+  /* Leave the crest in view at the top. Shade the reading column as it scrolls. */
+  .home::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(to right,
+      transparent max(0px, 50% - 570px),
+      rgba(2, 8, 18, 0.83) max(7%, 50% - 380px),
+      rgba(2, 8, 18, 0.83) min(93%, 50% + 380px),
+      transparent min(100%, 50% + 570px));
+    mask-image: linear-gradient(transparent clamp(70px, 11svh, 130px), black clamp(130px, 21svh, 245px));
+  }
+
+  .home .name {
+    color: white;
+    font-size: clamp(30px, 3vw, 40px);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+  }
+
+  .home .name span {
+    font-size: 0.72em;
+    font-weight: 400;
+  }
+
+  .home p {
+    line-height: 1.55;
+  }
+
+  .home a {
+    color: #90cdff;
+  }
+
+  .home a:is(:hover, :focus) {
+    color: #ffca91;
+  }
+
+  .home .section-heading p,
+  .home .blog-card-content > p:not(.blog-card-meta) {
+    color: #becddd;
+  }
+
+  .home .blog-card {
+    background: rgba(12, 25, 43, 0.78);
+    border-color: #273d56;
+  }
+
+  .home .blog-card + .blog-card {
+    margin-top: 14px;
+  }
+
+  .home .blog-card:hover {
+    border-color: #4c779b;
+  }
+
+  .home .blog-card-meta {
+    color: #abc0d8;
+  }
+
+  .home .blog-card-content h3 a {
+    color: #f4f8ff;
+  }
+
+  .home .blog-card-content h3 a:is(:hover, :focus) {
+    color: #90cdff;
+  }
+
+  .home .research-list tr:hover td {
+    background: rgba(103, 178, 255, 0.10);
+  }
+
+  .home .research-list img {
+    background: white;
+    border-radius: 5px;
+  }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  #galaxy {
+    animation: reveal-sky 1.45s ease-out;
+  }
+
+  @keyframes reveal-sky {
+    from, to {
+      mask-image: linear-gradient(to right, black 40%, transparent 60%);
+      mask-size: 260% 100%;
+    }
+    from { mask-position: 100% 0; }
+    to { mask-position: 0 0; }
+  }
+}
+
+@media (scripting: none), (forced-colors: active) {
+  .home {
+    padding-top: 8px;
+  }
+}
+
+@media print, (forced-colors: active) {
+  #galaxy {
+    display: none;
+  }
+}
