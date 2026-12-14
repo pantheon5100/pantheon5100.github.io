@@ -40,7 +40,7 @@
   const beacon = sprite('#5dbaff', true);
   // One shared sprite atlas and one reusable buffer. Each instance contains
   // center, radius, brightness and sprite index. No per-star WebGL calls.
-  function createBatch(gl) {
+  function createGpuBatch(gl) {
     const atlas = document.createElement('canvas');
     atlas.width = atlas.height = 256;
     const brush = atlas.getContext('2d');
@@ -99,9 +99,9 @@
     gl.enableVertexAttribArray(2);
     gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
 
-    const data = new Float32Array((maxStars + 4) * 5);
+    const capacity = (maxStars + 4) * 5;
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, capacity * Float32Array.BYTES_PER_ELEMENT, gl.DYNAMIC_DRAW);
     gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
     gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
     for (const index of [0, 1]) {
@@ -109,6 +109,19 @@
       gl.vertexAttribDivisor(index, 1);
     }
 
+    return makeBatch((data, offset, x, y, w, h) => {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform1f(sideUniform, side);
+      gl.scissor(x, canvas.height - y - h, w, h);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (!offset) return;
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, offset);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, offset / 5);
+    });
+  }
+
+  function makeBatch(submit) {
+    const data = new Float32Array((maxStars + 4) * 5);
     let offset = 0;
     return {
       reset() { offset = 0; },
@@ -120,29 +133,54 @@
         data[offset++] = sprite;
       },
       flush(x, y, w, h) {
-        gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.uniform1f(sideUniform, side);
-        gl.scissor(x, canvas.height - y - h, w, h);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        if (!offset) return;
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, offset);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, offset / 5);
+        submit(data, offset, x, y, w, h);
         offset = 0;
       }
     };
   }
 
+  function createWorkerBatch() {
+    const worker = new Worker('galaxy-worker.js?v=1');
+    const sprites = [...colors, beacon].map(image =>
+      image.getContext('2d').getImageData(0, 0, image.width, image.height));
+    const surface = canvas.transferControlToOffscreen();
+    worker.postMessage({ surface, sprites }, [surface]);
+    worker.onmessage = () => {
+      pending--;
+      if (active.size || pointer) schedule();
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      pending = 0;
+      // A transferred canvas cannot acquire another context.
+      const replacement = document.createElement('canvas');
+      canvas.replaceWith(replacement);
+      canvas = replacement;
+      turn.effect.target = canvas;
+      batch = null;
+      ctx = canvas.getContext('2d');
+      sky.dataset.renderer = 'canvas2d';
+      resize();
+    };
+    return makeBatch((data, length, x, y, w, h) => {
+      const stars = data.slice(0, length);
+      pending++;
+      worker.postMessage({ stars, pixels, ratio, x, y, w, h }, [stars.buffer]);
+    });
+  }
+
   // A preserved surface lets us update a small rectangle and leave the
   // rest of the rotating disc alone. Avoid software WebGL on slow devices.
   const maxStars = 38000;
-  let gpu, ctx;
+  let batch, ctx, pixels;
+  let pending = 0;
   try {
     const gl = canvas.getContext('webgl2', {
       alpha: true, depth: false, antialias: false, preserveDrawingBuffer: true,
       failIfMajorPerformanceCaveat: true, powerPreference: 'low-power'
     });
     if (gl) {
-      gpu = createBatch(gl);
+      batch = createGpuBatch(gl);
       canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         ready = false;
@@ -150,7 +188,7 @@
         cancelAnimationFrame(buildFrame);
       });
       canvas.addEventListener('webglcontextrestored', () => {
-        gpu = createBatch(gl);
+        batch = createGpuBatch(gl);
         resize();
       });
     }
@@ -160,11 +198,19 @@
     canvas.replaceWith(replacement);
     canvas = replacement;
   }
-  if (!gpu) {
+  if (!batch && window.Worker && canvas.transferControlToOffscreen) {
+    try {
+      batch = createWorkerBatch();
+      sky.dataset.renderer = 'worker2d';
+    } catch (error) {
+      console.warn('Offscreen drawing unavailable.', error);
+    }
+  }
+  if (!batch) {
     ctx = canvas.getContext('2d');
     if (!ctx) return;
   }
-  sky.dataset.renderer = gpu ? 'webgl2' : 'canvas2d';
+  if (!sky.dataset.renderer) sky.dataset.renderer = batch ? 'webgl2' : 'canvas2d';
 
   // Index stars in disc coordinates. Rotation never invalidates this grid.
   const cellSize = 96;
@@ -248,25 +294,25 @@
     // Draw the first sky in short batches so input and scrolling can run
     // between them. Once complete the compositor handles rotation alone.
     let drawn = 0;
-    function batch() {
+    function build() {
       const deadline = performance.now() + 4;
       do {
         const end = Math.min(count, drawn + 96);
         for (; drawn < end; drawn++) addStar();
       } while (drawn < count && performance.now() < deadline);
       if (drawn < count) {
-        buildFrame = requestAnimationFrame(batch);
+        buildFrame = requestAnimationFrame(build);
         return;
       }
       for (const angle of [0, 1.67, 3.08, 4.74]) {
         add(angle, orbit + 14, scale * 116, 1, beacon);
       }
-      if (gpu) gpu.flush(0, 0, canvas.width, canvas.height);
+      if (batch) batch.flush(0, 0, pixels, pixels);
       canvas.style.visibility = 'visible';
       ready = true;
       buildFrame = 0;
     }
-    buildFrame = requestAnimationFrame(batch);
+    buildFrame = requestAnimationFrame(build);
   }
 
   function render(star) {
@@ -275,8 +321,8 @@
     const alpha = Math.min(1, star.opacity * (1 + 1.6 * light));
     const x = star.x + star.dx;
     const y = star.y + star.dy;
-    if (gpu) {
-      gpu.add(x, y, size, alpha, star.sprite);
+    if (batch) {
+      batch.add(x, y, size, alpha, star.sprite);
     } else {
       ctx.globalAlpha = alpha;
       ctx.drawImage(star.sprite === 4 ? beacon : colors[star.sprite], x - size, y - size, 2 * size, 2 * size);
@@ -284,7 +330,7 @@
   }
 
   function schedule() {
-    if (ready && !scrolling && !frame && !document.hidden && !motion.matches) frame = requestAnimationFrame(draw);
+    if (!pending && ready && !scrolling && !frame && !document.hidden && !motion.matches) frame = requestAnimationFrame(draw);
   }
 
   // Clip in device pixels so fractional screen scales leave no seams. Most of
@@ -315,7 +361,7 @@
         render(star);
       }
     });
-    if (gpu) gpu.flush(x, y, w, h);
+    if (batch) batch.flush(x, y, w, h);
     else ctx.restore();
   }
 
@@ -406,13 +452,14 @@
     canvas.style.left = poleX - side / 2 + 'px';
     canvas.style.top = poleY - side / 2 + 'px';
     // Bound texture uploads on high-density and ultra-wide screens.
-    canvas.width = canvas.height = Math.min(2048, Math.round(side * Math.min(1.15, window.devicePixelRatio || 1)));
-    ratio = canvas.width / side;
+    pixels = Math.min(2048, Math.round(side * Math.min(1.15, window.devicePixelRatio || 1)));
+    if (sky.dataset.renderer !== 'worker2d') canvas.width = canvas.height = pixels;
+    ratio = pixels / side;
     if (ctx) {
       ctx.globalCompositeOperation = 'lighter';
       ctx.scale(ratio, ratio);
     } else {
-      gpu.reset();
+      batch.reset();
     }
     radius = clamp(Math.min(width, height) * 0.21, 85, 165);
     populate(width, height, orbit);
